@@ -1,0 +1,10 @@
+{
+  "name": "multikino-assistant",
+  "version": "0.1.0",
+  "description": "Find Multikino screenings and available seats, and get guidance on cinema choices.",
+  "author": {
+    "name": "serhiishtokal",
+    "url": "https://github.com/serhiishtokal"
+  },
+  "repository": "https://github.com/serhiishtokal/multikino-assistant"
+}

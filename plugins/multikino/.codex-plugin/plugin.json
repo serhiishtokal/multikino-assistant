@@ -1,0 +1,20 @@
+{
+  "name": "multikino-assistant",
+  "version": "0.1.0",
+  "description": "Find Multikino screenings and available seats, and get guidance on cinema choices.",
+  "author": {
+    "name": "serhiishtokal",
+    "url": "https://github.com/serhiishtokal"
+  },
+  "repository": "https://github.com/serhiishtokal/multikino-assistant",
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Multikino Assistant",
+    "shortDescription": "Multikino screenings and seat guidance",
+    "longDescription": "Find showtimes and seats together, recheck a screening, and understand seat zones, prices, and cinema formats.",
+    "defaultPrompt": [
+      "Find two Ultra Lux seats together at Multikino Warszawa G City Targówek.",
+      "Explain the seat zones and formats for this Multikino screening."
+    ]
+  }
+}

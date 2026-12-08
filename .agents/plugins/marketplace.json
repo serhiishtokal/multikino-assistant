@@ -1,0 +1,19 @@
+{
+  "name": "multikino-assistant",
+  "interface": {
+    "displayName": "Multikino Assistant"
+  },
+  "plugins": [
+    {
+      "name": "multikino-assistant",
+      "source": {
+        "source": "local",
+        "path": "./plugins/multikino"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      }
+    }
+  ]
+}

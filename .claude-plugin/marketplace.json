@@ -1,0 +1,16 @@
+{
+  "name": "multikino-assistant",
+  "metadata": {
+    "description": "Skills for finding Multikino screenings and choosing cinema seats."
+  },
+  "owner": {
+    "name": "serhiishtokal",
+    "url": "https://github.com/serhiishtokal"
+  },
+  "plugins": [
+    {
+      "name": "multikino-assistant",
+      "source": "./plugins/multikino"
+    }
+  ]
+}
