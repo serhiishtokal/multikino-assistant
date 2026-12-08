@@ -1,4 +1,5 @@
 #:property PublishAot=false
+#:property JsonSerializerIsReflectionEnabledByDefault=false
 
 using System.Globalization;
 using System.Net;
@@ -6,11 +7,12 @@ using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.Json.Serialization.Metadata;
 using System.Text.RegularExpressions;
 
 if (args.Length == 1 && args[0] is "--help" or "-h")
 {
-    Console.WriteLine("Usage: dotnet run --file multikino.cs -- <search|check> [query.json]");
+    Console.WriteLine("Usage: multikino <search|check> [query.json]");
     Console.WriteLine("Read the JSON request from stdin when a file is omitted.");
     return 0;
 }
@@ -21,35 +23,26 @@ try
         throw new LookupException("Use search or check, followed by an optional JSON file path.");
 
     using var input = args.Length == 2 ? File.OpenRead(args[1]) : Console.OpenStandardInput();
-    var query = await JsonSerializer.DeserializeAsync<Query>(input, Wire.Json)
+    var query = await JsonSerializer.DeserializeAsync(input, LookupJson.Default.Query)
         ?? throw new LookupException("The request must be a JSON object.");
     var operation = args[0];
     query.Validate(operation);
     using var website = new MultikinoApi();
     var lookup = new Lookup(website, DateTimeOffset.UtcNow);
     var result = operation == "search" ? await lookup.Search(query) : await lookup.Check(query);
-    Console.WriteLine(JsonSerializer.Serialize(result.Payload, Wire.Json));
+    Console.WriteLine(result.ResponseJson);
     return result.ExitCode;
 }
 catch (Exception error) when (Lookup.IsLookupFailure(error) || error is IOException or UnauthorizedAccessException)
 {
-    Console.WriteLine(JsonSerializer.Serialize(new
-    {
-        status = "failed",
-        issues = new[] { new Issue("request", null, error.Message) }
-    }, Wire.Json));
+    var failure = new RequestFailure("failed", [new Issue("request", null, error.Message)]);
+    Console.WriteLine(JsonSerializer.Serialize(failure, LookupJson.Default.RequestFailure));
     return 1;
 }
 
 static class Wire
 {
     public static readonly Uri Site = new("https://www.multikino.pl");
-    public static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
-    {
-        WriteIndented = true,
-        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
-    };
-
     public static string Escape(string value) => Uri.EscapeDataString(value);
 }
 
@@ -66,17 +59,17 @@ sealed class MultikinoApi : IDisposable
 
     public MultikinoApi() => _http.DefaultRequestHeaders.Accept.ParseAdd("application/json");
 
-    public async Task<T> Get<T>(string path)
+    public async Task<T> Get<T>(string path, JsonTypeInfo<ApiEnvelope<T>> model)
     {
         var guest = GuestSession();
         await guest;
         using var response = await Read(path);
         if (response.StatusCode != HttpStatusCode.Unauthorized)
-            return await Decode<T>(response, path);
+            return await Decode(response, path, model);
 
         await GuestSession(guest);
         using var retry = await Read(path);
-        return await Decode<T>(retry, path);
+        return await Decode(retry, path, model);
     }
 
     private Task GuestSession(Task? rejected = null)
@@ -94,7 +87,7 @@ sealed class MultikinoApi : IDisposable
         using var request = new HttpRequestMessage(HttpMethod.Post, "/api/microservice/auth/token");
         request.Headers.Add("Origin", Wire.Site.GetLeftPart(UriPartial.Authority));
         using var response = await _http.SendAsync(request);
-        _ = await Decode<JsonElement>(response, "/auth/token");
+        _ = await Decode(response, "/auth/token", LookupJson.Default.GuestEnvelope);
     }
 
     private async Task<HttpResponseMessage> Read(string path)
@@ -104,11 +97,11 @@ sealed class MultikinoApi : IDisposable
         finally { _slots.Release(); }
     }
 
-    private static async Task<T> Decode<T>(HttpResponseMessage response, string path)
+    private static async Task<T> Decode<T>(HttpResponseMessage response, string path, JsonTypeInfo<ApiEnvelope<T>> model)
     {
         if (!response.IsSuccessStatusCode)
             throw new LookupException($"Multikino returned HTTP {(int)response.StatusCode} for {path}.");
-        var envelope = await response.Content.ReadFromJsonAsync<ApiEnvelope<T>>(Wire.Json);
+        var envelope = await response.Content.ReadFromJsonAsync(model);
         if (envelope is not { ResponseCode: 0, Result: { } result }
             || result is JsonElement { ValueKind: JsonValueKind.Null or JsonValueKind.Undefined })
             throw new LookupException($"Multikino did not return usable data for {path} (code {envelope?.ResponseCode}).");
@@ -136,8 +129,8 @@ sealed class Lookup(MultikinoApi website, DateTimeOffset now)
         if (cinemaSelector is null && string.IsNullOrWhiteSpace(query.City))
             throw new LookupException("Provide a city or cinema, or use a link that identifies the cinema.");
 
-        var venuesTask = website.Get<CinemaGroup[]>("/showings/cinemas");
-        var filmsTask = website.Get<Film[]>("/showings/films");
+        var venuesTask = website.Get("/showings/cinemas", LookupJson.Default.CinemaEnvelope);
+        var filmsTask = website.Get("/showings/films", LookupJson.Default.FilmEnvelope);
         await Task.WhenAll(venuesTask, filmsTask);
 
         var film = Pick(
@@ -155,8 +148,9 @@ sealed class Lookup(MultikinoApi website, DateTimeOffset now)
 
         var dates = await Task.WhenAll(venues.Select(cinema => Read("published dates", cinema.CinemaId, async () =>
         {
-            var days = await website.Get<ShowingDay[]>(
-                $"/showings/showingDates?cinemaId={Wire.Escape(cinema.CinemaId)}&filmId={Wire.Escape(film.FilmId)}");
+            var days = await website.Get(
+                $"/showings/showingDates?cinemaId={Wire.Escape(cinema.CinemaId)}&filmId={Wire.Escape(film.FilmId)}",
+                LookupJson.Default.ShowingDayEnvelope);
             return new PublishedDays(cinema, days.Where(day => day.HasShowings)
                 .Select(day => Values.DatePart(day.ShowingDate)).Distinct().Order().ToArray());
         })));
@@ -170,8 +164,9 @@ sealed class Lookup(MultikinoApi website, DateTimeOffset now)
                 && day <= query.DateTo.GetValueOrDefault(DateOnly.MaxValue))
             .Select(day => Read("screenings", $"{plan.Cinema.CinemaId}/{day:yyyy-MM-dd}", async () =>
             {
-                var sessions = await website.Get<ShowingGroup[]>(
-                    $"/showings/cinemas/{Wire.Escape(plan.Cinema.CinemaId)}/films/{Wire.Escape(film.FilmId)}/showingGroups?showingDate={day:yyyy-MM-dd}");
+                var sessions = await website.Get(
+                    $"/showings/cinemas/{Wire.Escape(plan.Cinema.CinemaId)}/films/{Wire.Escape(film.FilmId)}/showingGroups?showingDate={day:yyyy-MM-dd}",
+                    LookupJson.Default.ShowingGroupEnvelope);
                 return new DailyProgram(plan.Cinema, sessions.SelectMany(group => group.Sessions ?? []).ToArray());
             }))));
         var issues = dates.Select(result => result.Issue).Concat(groups.Select(result => result.Issue))
@@ -205,29 +200,27 @@ sealed class Lookup(MultikinoApi website, DateTimeOffset now)
             : matches.OrderBy(item => item.StartsAt);
         var verified = groups.Any(result => result.Value is not null)
             || (groups.Length == 0 && plans.Length > 0);
-        return Output(issues, verified, matches.Length, new
-        {
+        var data = new SearchData(
             film,
-            cinemas = venues.Select(item => new { id = item.CinemaId, name = item.FullName, url = item.WhatsOnUrl }),
-            publishedThrough = publishedThrough == default ? (DateOnly?)null : publishedThrough,
-            screeningsChecked = candidates.Length,
-            seatMapsChecked = mapsChecked,
-            matches = sorted.Take(query.Limit ?? matches.Length).ToArray()
-        });
+            venues.Select(item => new VenueResult(item.CinemaId, item.FullName, item.WhatsOnUrl)).ToArray(),
+            publishedThrough == default ? null : publishedThrough,
+            candidates.Length, mapsChecked, sorted.Take(query.Limit ?? matches.Length).ToArray());
+        return Output(issues, verified, matches.Length, data, LookupJson.Default.SearchResponse);
     }
 
     public async Task<CommandResult> Check(Query query)
     {
         var link = BookingLink.Parse(query.BookingUrl);
-        var detailTask = Read("screening", link.Url, () => website.Get<Session>(
-            $"/showings/cinemas/{Wire.Escape(link.CinemaId)}/showings/{Wire.Escape(link.SessionId)}"));
+        var detailTask = Read("screening", link.Url, () => website.Get(
+            $"/showings/cinemas/{Wire.Escape(link.CinemaId)}/showings/{Wire.Escape(link.SessionId)}",
+            LookupJson.Default.SessionEnvelope));
         var mapTask = Read("seat map", link.Url, () => ReadMap(link.CinemaId, link.SessionId));
         await Task.WhenAll(detailTask, mapTask);
         var detail = await detailTask;
         var map = await mapTask;
         var issues = new[] { detail.Issue, map.Issue }.OfType<Issue>().ToList();
         if (detail.Value is not { } session)
-            return Output(issues, false, 0, new { });
+            return Output(issues, false, 0, new CheckData(), LookupJson.Default.CheckResponse);
         if (!Values.Same(session.FilmId, link.FilmId) || !Values.Same(session.VenueCode, link.CinemaId))
             throw new LookupException("The screening details did not match the film and cinema in the booking link.");
 
@@ -256,23 +249,17 @@ sealed class Lookup(MultikinoApi website, DateTimeOffset now)
             }
         }
 
-        return Output(issues, true, screening.Bookable && matched ? 1 : 0, new
-        {
+        var zones = map.Value?.AreaCategories?.Select(zone => new ZoneResult(
+            zone.AreaName, SeatRules.Price(zone), zone.IsSoldOut,
+            seats?.Count(seat => seat.ZoneCode == zone.AreaCategoryCode && seat.StatusCode == 0))).ToArray();
+        var layout = query.IncludeLayout && seats is not null
+            ? new LayoutResult(map.Value!.SeatingData?.ScreenLabel, seats)
+            : null;
+        var data = new CheckData(
             screening,
-            zones = map.Value?.AreaCategories?.Select(zone => new
-            {
-                name = zone.AreaName,
-                pricePerSeatGrosz = SeatRules.Price(zone),
-                zone.IsSoldOut,
-                availableCount = seats?.Count(seat => seat.ZoneCode == zone.AreaCategoryCode && seat.StatusCode == 0)
-            }),
-            requestedSeats = selection?.Seats,
-            missingSeats = selection?.Missing,
-            requestedSeatsAvailable = selection?.Available,
-            requestedSeatsTogether = selection?.Together,
-            singleSeatRule = map.Value?.SingleSeatRule?.UseSingleSeatRule,
-            layout = query.IncludeLayout && seats is not null ? new { screenLabel = map.Value!.SeatingData?.ScreenLabel, seats } : null
-        });
+            zones, selection?.Seats, selection?.Missing, selection?.Available, selection?.Together,
+            map.Value?.SingleSeatRule?.UseSingleSeatRule, layout);
+        return Output(issues, true, screening.Bookable && matched ? 1 : 0, data, LookupJson.Default.CheckResponse);
     }
 
     private IEnumerable<Screening> ReadScreenings(IEnumerable<DailyProgram> programs, Film film, List<Issue> issues)
@@ -299,7 +286,8 @@ sealed class Lookup(MultikinoApi website, DateTimeOffset now)
 
     private async Task<SeatMap> ReadMap(string cinema, string session)
     {
-        var map = await website.Get<SeatMap>($"/booking/Session/{Wire.Escape(cinema)}/{Wire.Escape(session)}/seats");
+        var map = await website.Get($"/booking/Session/{Wire.Escape(cinema)}/{Wire.Escape(session)}/seats",
+            LookupJson.Default.SeatMapEnvelope);
         if (map.SeatRows is null || map.AreaCategories is null)
             throw new LookupException("Multikino did not return both seat rows and seat categories.");
         return map;
@@ -363,11 +351,12 @@ sealed class Lookup(MultikinoApi website, DateTimeOffset now)
         }
     }
 
-    private CommandResult Output(List<Issue> issues, bool verified, int count, object data)
+    private static CommandResult Output<T>(List<Issue> issues, bool verified, int count, T data,
+        JsonTypeInfo<LookupResponse<T>> model)
     {
         var status = issues.Count == 0 ? (count == 0 ? "no_match" : "ok") : (verified ? "partial" : "failed");
-        return new(new { status, checkedAt = DateTimeOffset.UtcNow, timeZone = TimeZone, matchCount = count, data, issues },
-            status == "failed" ? 1 : 0);
+        var response = new LookupResponse<T>(status, DateTimeOffset.UtcNow, TimeZone, count, data, issues);
+        return new(JsonSerializer.Serialize(response, model), status == "failed" ? 1 : 0);
     }
 
     public static bool IsLookupFailure(Exception error) =>
@@ -619,7 +608,18 @@ sealed record TimeWindow(string[]? Days = null, string? From = null, string? Unt
 }
 
 sealed class LookupException(string message) : Exception(message);
-sealed record CommandResult(object Payload, int ExitCode);
+sealed record CommandResult(string ResponseJson, int ExitCode);
+sealed record RequestFailure(string Status, Issue[] Issues);
+sealed record LookupResponse<T>(string Status, DateTimeOffset CheckedAt, string TimeZone, int MatchCount,
+    T Data, List<Issue> Issues);
+sealed record SearchData(Film Film, VenueResult[] Cinemas, DateOnly? PublishedThrough, int ScreeningsChecked,
+    int SeatMapsChecked, Screening[] Matches);
+sealed record VenueResult(string Id, string? Name, string? Url);
+sealed record CheckData(Screening? Screening = null, ZoneResult[]? Zones = null, SeatInfo[]? RequestedSeats = null,
+    string[]? MissingSeats = null, bool? RequestedSeatsAvailable = null, bool? RequestedSeatsTogether = null,
+    bool? SingleSeatRule = null, LayoutResult? Layout = null);
+sealed record ZoneResult(string Name, int? PricePerSeatGrosz, bool IsSoldOut, int? AvailableCount);
+sealed record LayoutResult(string? ScreenLabel, SeatInfo[] Seats);
 sealed record Issue(string Stage, string? Scope, string Message);
 sealed record Attempt<T>(T? Value, Issue? Issue) where T : class;
 sealed record ApiEnvelope<T>(int? ResponseCode, T? Result);
@@ -654,3 +654,18 @@ sealed record ExactSelection(SeatInfo[] Seats, string[] Missing, bool? Available
 sealed record Screening(string SessionId, string FilmId, string? FilmTitle, string CinemaId, string? CinemaName, string? Screen,
     DateTimeOffset StartsAt, DateTimeOffset? EndsAt, string[] Tags, bool Bookable, string? Currency, string? BookingUrl,
     ZoneOffer[]? Seating = null);
+
+[JsonSourceGenerationOptions(JsonSerializerDefaults.Web, WriteIndented = true,
+    DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
+[JsonSerializable(typeof(Query))]
+[JsonSerializable(typeof(RequestFailure))]
+[JsonSerializable(typeof(LookupResponse<SearchData>), TypeInfoPropertyName = "SearchResponse")]
+[JsonSerializable(typeof(LookupResponse<CheckData>), TypeInfoPropertyName = "CheckResponse")]
+[JsonSerializable(typeof(ApiEnvelope<JsonElement>), TypeInfoPropertyName = "GuestEnvelope")]
+[JsonSerializable(typeof(ApiEnvelope<CinemaGroup[]>), TypeInfoPropertyName = "CinemaEnvelope")]
+[JsonSerializable(typeof(ApiEnvelope<Film[]>), TypeInfoPropertyName = "FilmEnvelope")]
+[JsonSerializable(typeof(ApiEnvelope<ShowingDay[]>), TypeInfoPropertyName = "ShowingDayEnvelope")]
+[JsonSerializable(typeof(ApiEnvelope<ShowingGroup[]>), TypeInfoPropertyName = "ShowingGroupEnvelope")]
+[JsonSerializable(typeof(ApiEnvelope<Session>), TypeInfoPropertyName = "SessionEnvelope")]
+[JsonSerializable(typeof(ApiEnvelope<SeatMap>), TypeInfoPropertyName = "SeatMapEnvelope")]
+sealed partial class LookupJson : JsonSerializerContext;

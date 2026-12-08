@@ -1,0 +1,70 @@
+name: Build native lookup
+
+on:
+  push:
+    paths:
+      - .github/workflows/build-lookup.yml
+      - plugins/multikino/scripts/multikino.cs
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  MULTIKINO_DOTNET_SDK: 10.0.404
+
+jobs:
+  build:
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x64
+            runner: ubuntu-22.04
+          - target: linux-arm64
+            runner: ubuntu-22.04-arm
+          - target: osx-x64
+            runner: macos-15-intel
+          - target: osx-arm64
+            runner: macos-15
+          - target: win-x64
+            runner: windows-2025
+          - target: win-arm64
+            runner: windows-11-arm
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          dotnet-version: ${{ env.MULTIKINO_DOTNET_SDK }}
+      - name: Publish and smoke-test the executable
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          printf '{"sdk":{"version":"%s","rollForward":"disable"}}\n' "$MULTIKINO_DOTNET_SDK" > global.json
+          dotnet publish plugins/multikino/scripts/multikino.cs -c Release -r "$TARGET" \
+            --self-contained -p:PublishAot=true -p:TreatWarningsAsErrors=true -o publish
+
+          executable=multikino
+          case "$TARGET" in win-*) executable=multikino.exe ;; esac
+
+          "publish/$executable" --help
+          printf '{"seats":{"count":0}}\n' > invalid-query.json
+          if "publish/$executable" search invalid-query.json > response.json; then
+            echo "Invalid request unexpectedly succeeded"
+            exit 1
+          fi
+          grep -Fq '"status": "failed"' response.json
+          grep -Fq 'seats.count and limit must be positive.' response.json
+
+          mkdir package
+          cp "publish/$executable" "package/$executable"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: ${{ matrix.target }}
+          path: package/
+          if-no-files-found: error
