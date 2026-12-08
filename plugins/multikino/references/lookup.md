@@ -1,11 +1,27 @@
 # Lookup commands and fields
 
-Both Multikino Assistant skills use the file-based C# script at `scripts/multikino.cs`. It runs with the .NET 10 SDK or newer and returns JSON. Use a request file or pass UTF-8 JSON on stdin.
+Both Multikino Assistant skills run the executable shipped with the installed plugin and read its JSON output. From the directory containing the active skill's `SKILL.md`, resolve `../..` to get the plugin root. Select the binary for the operating system and CPU of your shell.
+
+| Operating system | x64 binary | ARM64 binary |
+|---|---|---|
+| Linux (glibc) | `bin/linux-x64/multikino` | `bin/linux-arm64/multikino` |
+| macOS | `bin/osx-x64/multikino` | `bin/osx-arm64/multikino` |
+| Windows | `bin/win-x64/multikino.exe` | `bin/win-arm64/multikino.exe` |
+
+Use `uname -m` on macOS and Linux if needed. The value `x86_64` means x64, and `aarch64` or `arm64` means ARM64. In PowerShell, read `$env:PROCESSOR_ARCHITEW6432` first and fall back to `$env:PROCESSOR_ARCHITECTURE` if it is empty. The value `AMD64` means x64, and `ARM64` means ARM64.
+
+Write the request to a temporary UTF-8 JSON file, or omit the filename and pass UTF-8 JSON on stdin. Example commands for an x64 shell:
 
 ```sh
-dotnet run --file "<plugin root>/scripts/multikino.cs" --verbosity quiet -- search request.json
-dotnet run --file "<plugin root>/scripts/multikino.cs" --verbosity quiet -- check request.json
+"<plugin root>/bin/linux-x64/multikino" search request.json
+"<plugin root>/bin/osx-x64/multikino" check request.json
 ```
+
+```powershell
+& "<plugin root>/bin/win-x64/multikino.exe" search request.json
+```
+
+Run the lookup in your shell and summarize its output for the user. If local execution or network permission blocks the lookup, use the host's approval flow when available or report the block. The user can usually complete the search without running commands themselves.
 
 ## Search
 
@@ -62,7 +78,7 @@ An exact check returns `data.screening`, zone prices and counts, requested-seat 
 
 ## Website requests
 
-The script uses the Multikino website service at `https://www.multikino.pl/api/microservice`. It creates a guest session and shares its cookies within the process.
+The executable uses the Multikino website service at `https://www.multikino.pl/api/microservice`. It creates a guest session and shares its cookies within the process.
 
 | Method and path | Data |
 |---|---|

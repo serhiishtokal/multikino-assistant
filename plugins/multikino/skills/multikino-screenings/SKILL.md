@@ -5,7 +5,7 @@ description: Find Multikino showtimes, locate available seats or adjacent seat g
 
 # Multikino screenings
 
-Use the shared lookup script described in [Lookup commands and fields](../../references/lookup.md). Resolve paths from this installed skill's directory.
+Use the bundled lookup executable described in [Lookup commands and fields](../../references/lookup.md). Resolve paths from this installed skill's directory.
 
 - Use `search` for cinema, film, hours, and seat filters. A booking link can supply the film and cinema for a search for alternatives.
 - Use `check` for one exact booking link. Pass `seatLabels` to verify named seats. Use the same booking link from an earlier result when the user asks for a refresh.
